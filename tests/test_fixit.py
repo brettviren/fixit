@@ -234,3 +234,118 @@ def test_addons_pending_detection(world):
     (prof / "extensions.json").write_text(json.dumps({"addons": [{"id": "a@b"}]}))
     chk = eng.do_check(eng.pairs(["ff-addons"], ["testfox:default"], params)[0])
     assert chk.needed is False and "installed" in chk.detail
+
+
+FAKE_SETXKBMAP = r'''#!/bin/sh
+f="$FAKE_STATE/xkb"
+o=$(cat "$f" 2>/dev/null)
+if [ "$1" = "-query" ]; then
+  echo "rules:      evdev"; echo "layout:     us"
+  [ -n "$o" ] && echo "options:    $o"
+  exit 0
+fi
+while [ $# -gt 0 ]; do
+  case "$1" in -option) shift; if [ -z "$1" ]; then o=""; else o="${o:+$o,}$1"; fi;; esac
+  shift
+done
+printf '%s' "$o" > "$f"
+'''
+
+FAKE_XSET = r'''#!/bin/sh
+f="$FAKE_STATE/xset"
+[ -f "$f" ] || echo "660 25" > "$f"
+if [ "$1" = "q" ]; then
+  read d r < "$f"
+  echo "  auto repeat delay:  $d    repeat rate:  $r"
+elif [ "$1" = "r" ] && [ "$2" = "rate" ]; then
+  echo "$3 $4" > "$f"
+fi
+'''
+
+
+@pytest.fixture
+def fake_x11(tmp_path, monkeypatch):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name, text in [("setxkbmap", FAKE_SETXKBMAP), ("xset", FAKE_XSET)]:
+        (bindir / name).write_text(text)
+        (bindir / name).chmod(0o755)
+    state = tmp_path / "xstate"
+    state.mkdir()
+    (state / "xkb").write_text("terminate:ctrl_alt_bksp,ctrl:nocaps")
+    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_STATE", str(state))
+    monkeypatch.setenv("DISPLAY", ":99")
+    return state
+
+
+def test_x11_keyboard_fixes(world, fake_x11):
+    eng, tmp = world["engine"], world["tmp"]
+    rc = tmp / "xsessionrc"
+    params = {"session_file": str(rc)}
+    pairs = eng.pairs(["x11-ctrl-caps", "x11-key-repeat"], ["account:*"], params)
+    assert [r.status for r in eng.status(pairs)] == ["needed", "needed"]
+    assert [r.status for r in eng.apply(pairs)] == ["applied", "applied"]
+    assert (fake_x11 / "xkb").read_text() == "terminate:ctrl_alt_bksp,ctrl:swapcaps"
+    assert (fake_x11 / "xset").read_text().split() == ["250", "30"]
+    # idempotent: nothing more to do
+    pairs = eng.pairs(["x11-ctrl-caps", "x11-key-repeat"], ["account:*"], params)
+    assert [r.status for r in eng.apply(pairs)] == ["ok", "ok"]
+    # The persisted shell snippet is idempotent too, even if run repeatedly
+    # in a session that starts with other ctrl options.
+    (fake_x11 / "xkb").write_text("ctrl:nocaps")
+    for _ in range(3):
+        subprocess.run(["sh", str(rc)], check=True)
+    assert (fake_x11 / "xkb").read_text() == "ctrl:swapcaps"
+    assert (fake_x11 / "xset").read_text().split() == ["250", "30"]
+    # revert
+    (fake_x11 / "xkb").write_text("terminate:ctrl_alt_bksp,ctrl:swapcaps")
+    eng.remove(eng.pairs(["all"], ["account:*"], removing=True))
+    assert (fake_x11 / "xkb").read_text() == "terminate:ctrl_alt_bksp,ctrl:nocaps"
+    assert (fake_x11 / "xset").read_text().split() == ["660", "25"]
+    assert not rc.exists()
+
+
+def test_bookmarks_roundtrip(world):
+    import sqlite3
+
+    from fixit.fixes import places
+    prof = world["profile"]
+    db = sqlite3.connect(prof / "places.sqlite")
+    db.executescript("""
+    CREATE TABLE moz_origins (id INTEGER PRIMARY KEY, prefix TEXT NOT NULL, host TEXT NOT NULL,
+      frecency INTEGER NOT NULL, recalc_frecency INTEGER NOT NULL DEFAULT 0, alt_frecency INTEGER,
+      recalc_alt_frecency INTEGER NOT NULL DEFAULT 0, UNIQUE (prefix, host));
+    CREATE TABLE moz_places (id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR,
+      rev_host LONGVARCHAR, visit_count INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0 NOT NULL,
+      typed INTEGER DEFAULT 0 NOT NULL, frecency INTEGER DEFAULT -1 NOT NULL,
+      last_visit_date INTEGER, guid TEXT, foreign_count INTEGER DEFAULT 0 NOT NULL,
+      url_hash INTEGER DEFAULT 0 NOT NULL, description TEXT, preview_image_url TEXT,
+      site_name TEXT, origin_id INTEGER, recalc_frecency INTEGER NOT NULL DEFAULT 0,
+      alt_frecency INTEGER, recalc_alt_frecency INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE moz_bookmarks (id INTEGER PRIMARY KEY, type INTEGER, fk INTEGER DEFAULT NULL,
+      parent INTEGER, position INTEGER, title LONGVARCHAR, keyword_id INTEGER,
+      folder_type TEXT, dateAdded INTEGER, lastModified INTEGER, guid TEXT,
+      syncStatus INTEGER NOT NULL DEFAULT 0, syncChangeCounter INTEGER NOT NULL DEFAULT 1);
+    INSERT INTO moz_bookmarks (id, type, parent, position, title, guid)
+      VALUES (1, 2, 0, 0, '', 'root________'), (3, 2, 1, 1, 'toolbar', 'toolbar_____');
+    """)
+    db.commit()
+    db.close()
+    # KS2's url_hash as written by Waterfox itself in a real places.sqlite.
+    assert places.url_hash(places.KS2) == 61195954166978
+    eng = world["engine"]
+    pairs = eng.pairs(["ff-bookmarks"], ["testfox:default"])
+    assert eng.status(pairs)[0].status == "needed"
+    assert eng.apply(pairs)[0].status == "applied"
+    assert eng.status(eng.pairs(["ff-bookmarks"], ["testfox:default"]))[0].status == "applied"
+    db = sqlite3.connect(prof / "places.sqlite")
+    (title, pos, fc), = db.execute(
+        "SELECT b.title, b.position, p.foreign_count FROM moz_bookmarks b "
+        "JOIN moz_places p ON p.id = b.fk").fetchall()
+    assert (title, pos, fc) == ("KS2", 0, 1)
+    db.close()
+    eng.remove(eng.pairs(["all"], ["testfox:default"], removing=True))
+    db = sqlite3.connect(prof / "places.sqlite")
+    assert db.execute("SELECT count(*) FROM moz_places").fetchone() == (0,)
+    assert db.execute("SELECT count(*) FROM moz_bookmarks").fetchone() == (2,)

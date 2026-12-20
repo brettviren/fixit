@@ -142,6 +142,16 @@ class SearchStartpage(SearchDefault):
 
 It joins the `search-default` group and tag automatically.
 
+## Other helpers
+
+- `fixit.textblock` adds, replaces and removes fixit-owned marked blocks in
+  shell-style files such as `~/.xsessionrc`.  `fixes/x11.py` uses it for
+  persistence.
+- `fixit.mozlz4` reads and writes the browser's compressed `.mozlz4` JSON
+  files.
+- `fixes/places.py` shows how to edit the browser's `places.sqlite` safely:
+  only while the browser is closed, with reads that also work while it runs.
+
 ## Testing
 
 `tests/conftest.py` builds a fake browser tree and a fake sysfs.  Copy that

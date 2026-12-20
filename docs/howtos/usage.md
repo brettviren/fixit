@@ -3,8 +3,9 @@
 ## Concepts
 
 - **target**: something that can be fixed.  Targets are discovered for the
-  current account and host, for example `waterfox` (the browser),
-  `waterfox:bv` (a profile) or `trackpoint:serio2` (a device).  See them with
+  current account and host, for example `account:bv` (the account itself),
+  `waterfox` (the browser), `waterfox:bv` (a profile) or `trackpoint:serio2`
+  (a device).  See them with
   `fixit list targets`.
 - **fix**: a named, reversible change, such as `ff-urlbar-click`.  Some take
   parameters.  See them with `fixit list fixes -p`.  Fixes marked `#` need root.
@@ -82,3 +83,37 @@ engines are hidden, just as the browser's own "Remove" button does.  Added
 engines are ordinary user engines.  The default can only be a built-in
 engine, such as Google or DuckDuckGo.  The first change saves a copy of the
 original as `search.json.mozlz4.fixit-orig`.
+
+Other browser fixes:
+
+- `ff-no-contextmenu-hijack` sets `dom.event.contextmenu.enabled = false`,
+  so sites cannot replace or block the right-click menu.
+- `ff-bookmarks` adds bookmarks to the toolbar (default: the KS2 kill-sticky
+  bookmarklet) by writing `places.sqlite`, so the browser must be closed.
+  It skips bookmarks already in that folder with the same URL.
+- `ff-pdf-external` makes PDFs open with `xdg-open`, which follows your
+  desktop default (e.g. evince), and disables the built-in PDF viewer.  It
+  edits `handlers.json`, so the browser must be closed.
+- Some add-ons need a program installed too: browserpass needs
+  `browserpass-native`, and recoll-we needs recoll set up to index what it
+  saves (see recoll's web history documentation).
+
+## Keyboard (X11) notes
+
+`x11-ctrl-caps` and `x11-key-repeat` apply to the `account:<user>` target.
+They change the running X session (when `DISPLAY` is set) and add an
+idempotent snippet to `~/.xsessionrc`, which Debian's X session startup
+sources, so the settings return after every X restart.  Disable that with
+`persist = false`.
+
+- `x11-ctrl-caps` sets an XKB option, `ctrl:swapcaps` by default (or
+  `ctrl:nocaps`).  Running `setxkbmap -option ctrl:swapcaps` twice appends
+  the option twice, which swaps the keys back; that is the toggling you may
+  have seen.  This fix instead sets the whole option list, replacing any
+  other `ctrl:*` option, so running it again changes nothing.
+- `x11-key-repeat` runs `xset r rate 250 30`; change it with the `delay` and
+  `rate` parameters.
+
+X resets these for a keyboard plugged in later, and GNOME and KDE apply their
+own keyboard settings over them.  In those cases run `fixit fix account:$USER`
+again, or set them in the desktop's settings.

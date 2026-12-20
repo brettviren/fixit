@@ -249,7 +249,7 @@ class Engine:
     def do_check(self, pair: Pair) -> Check:
         try:
             pair.check = pair.fix.check(pair.target, pair.params, self.ctx)
-        except (FixError, OSError) as err:
+        except Exception as err:  # noqa: BLE001 - report, carry on
             pair.check = Check.unknown(f"check failed: {err}")
         return pair.check
 
@@ -330,7 +330,7 @@ class Engine:
         try:
             self._remove_alternatives(pr)
             undo = f.apply(t, pr.params, self.ctx)
-        except (FixError, OSError) as err:
+        except Exception as err:  # noqa: BLE001 - report, carry on
             row = Row(t.name, f.name, "failed", str(err), f.needs_root)
         else:
             prev = self.state.get(t.name, f.name)
@@ -366,7 +366,7 @@ class Engine:
             else:
                 try:
                     f.remove(t, rec.get("params", {}), rec.get("undo", {}), self.ctx)
-                except (FixError, OSError) as err:
+                except Exception as err:  # noqa: BLE001 - report, carry on
                     row = Row(t.name, f.name, "failed", str(err), f.needs_root)
                 else:
                     self.state.forget(t.name, f.name)

@@ -123,6 +123,99 @@ class ExternalBackgroundTab(PrefsFix):
 
 
 @register_fix
+class NoContextMenuHijack(PrefsFix):
+    name = "ff-no-contextmenu-hijack"
+    help = "Sites can not replace or block the right-click context menu"
+    prefs = {"dom.event.contextmenu.enabled": False}
+
+
+@register_fix
+class PdfExternal(Fix):
+    name = "ff-pdf-external"
+    help = "Open PDFs with the desktop's viewer (via xdg-open), not in the browser"
+    kinds = ("firefox-profile",)
+    tags = ("firefox",)
+    params = {
+        "app": Param("xdg-open", "program to open PDFs with (name or path)", str),
+        "disable_pdfjs": Param(True, "also disable the built-in PDF viewer", bool),
+    }
+    MIME = "application/pdf"
+    PREF_TAG = "ff-pdf-external"
+
+    def _entry(self, p) -> dict[str, Any]:
+        app = p["app"]
+        path = app if "/" in app else shutil.which(app)
+        if not path:
+            raise FixError(f"{app!r} not found")
+        # action 2 = "use helper app" (as the browser's Settings > Applications writes it)
+        return {"action": 2, "extensions": ["pdf"],
+                "handlers": [{"name": Path(path).name, "path": path}]}
+
+    def _prefs(self, p) -> dict[str, Any]:
+        return {"pdfjs.disabled": True} if p.get("disable_pdfjs") else {}
+
+    def _handlers(self, target) -> tuple[Path, dict[str, Any]]:
+        path = Path(target["profile"]) / "handlers.json"
+        if not path.exists():
+            raise FixError(f"no handlers.json yet; start {target['browser']} once with this profile")
+        return path, json.loads(path.read_text())
+
+    def check(self, target, p, ctx) -> Check:
+        _, data = self._handlers(target)
+        cur = data.get("mimeTypes", {}).get(self.MIME)
+        want = self._entry(p)
+        details = []
+        if not cur or cur.get("action") != 2 or cur.get("ask") or \
+                (cur.get("handlers") or [{}])[0].get("path") != want["handlers"][0]["path"]:
+            if not cur or cur.get("action") == 3:
+                how = "the browser"
+            elif cur.get("ask"):
+                how = "asking"
+            elif cur.get("action") == 2 and cur.get("handlers"):
+                how = cur["handlers"][0].get("name") or cur["handlers"][0].get("path")
+            else:
+                how = {0: "saving", 1: "asking", 4: "the system default"}.get(
+                    cur.get("action"), f"action {cur.get('action')}")
+            details.append(f"PDFs handled by {how}")
+        prefs = self._prefs(p)
+        if prefs:
+            needed, d = mozilla.prefs_status(Path(target["profile"]), self.PREF_TAG, prefs)
+            if needed:
+                details.append(d)
+        if details:
+            return Check.need("; ".join(details))
+        return Check.ok(f"PDFs open with {want['handlers'][0]['path']}")
+
+    def apply(self, target, p, ctx) -> dict[str, Any]:
+        prof = Path(target["profile"])
+        if mozilla.is_running(prof):
+            raise FixError(f"{target['browser']} is running with {prof}; quit it first")
+        path, data = self._handlers(target)
+        mimes = data.setdefault("mimeTypes", {})
+        undo: dict[str, Any] = {"entry": mimes.get(self.MIME)}
+        mimes[self.MIME] = self._entry(p)
+        path.write_text(json.dumps(data))
+        prefs = self._prefs(p)
+        if prefs:
+            undo["prefs"] = mozilla.prefs_apply(prof, self.PREF_TAG, prefs)
+        return undo
+
+    def remove(self, target, p, undo, ctx) -> None:
+        prof = Path(target["profile"])
+        if mozilla.is_running(prof):
+            raise FixError(f"{target['browser']} is running with {prof}; quit it first")
+        path, data = self._handlers(target)
+        mimes = data.setdefault("mimeTypes", {})
+        if undo.get("entry") is None:
+            mimes.pop(self.MIME, None)
+        else:
+            mimes[self.MIME] = undo["entry"]
+        path.write_text(json.dumps(data))
+        if "prefs" in undo:
+            mozilla.prefs_remove(prof, self.PREF_TAG, undo["prefs"], target["browser"])
+
+
+@register_fix
 class ArbitraryPrefs(PrefsFix):
     name = "ff-prefs"
     help = "Set arbitrary prefs given by the 'prefs' parameter"
@@ -135,6 +228,11 @@ class ArbitraryPrefs(PrefsFix):
 DEFAULT_ADDONS = {
     "uBlock0@raymondhill.net": "ublock-origin",
     "ghosttext@bfred.it": "ghosttext",
+    "browserpass@maximbaz.com": "browserpass-ce",
+    "refinedhackernews@mihir.ch": "refined-hacker-news",
+    "recoll-we@recoll-org": "recoll-we",
+    "{531906d3-e22f-4a6c-a102-8057b88a1a63}": "single-file",
+    "{4c421bb7-c1de-4dc6-80c7-ce8625e34d24}": "load-reddit-images-directly",
 }
 
 

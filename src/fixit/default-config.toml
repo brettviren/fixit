@@ -18,14 +18,38 @@ command = ["sudo", "--"]
 [tags]
 browser = ["firefox"]
 laptop = ["thinkpad"]
+# "keyboard" holds the x11-* keyboard fixes.
 # "search" (ff-search-add, ff-search-remove) is part of "firefox";
 # "search-default" holds ff-search-google and ff-search-ddg.
 desktop = ["browser"]
 
 # Default parameters for fixes.
-[fixes.ff-addons]
-# add-on ID = addons.mozilla.org slug
-addons = { "uBlock0@raymondhill.net" = "ublock-origin", "ghosttext@bfred.it" = "ghosttext" }
+# Add-ons: ID = addons.mozilla.org slug
+[fixes.ff-addons.addons]
+"uBlock0@raymondhill.net" = "ublock-origin"
+"ghosttext@bfred.it" = "ghosttext"
+"browserpass@maximbaz.com" = "browserpass-ce"
+"refinedhackernews@mihir.ch" = "refined-hacker-news"
+"recoll-we@recoll-org" = "recoll-we"
+"{531906d3-e22f-4a6c-a102-8057b88a1a63}" = "single-file"
+"{4c421bb7-c1de-4dc6-80c7-ce8625e34d24}" = "load-reddit-images-directly"
+
+[fixes.x11-ctrl-caps]
+option = "ctrl:swapcaps"      # or "ctrl:nocaps" to make Caps Lock a Ctrl
+persist = true                # also in ~/.xsessionrc
+
+[fixes.x11-key-repeat]
+delay = 250
+rate = 30
+
+# Bookmarks (the default is the KS2 kill-sticky bookmarklet in the toolbar):
+# [[fixes.ff-bookmarks.bookmarks]]
+# title = "KS2"
+# url = "javascript:..."
+# folder = "toolbar"
+
+[fixes.ff-pdf-external]
+app = "xdg-open"
 
 [fixes.trackpoint-sensitivity]
 value = 255
@@ -61,6 +85,11 @@ fixes = ["firefox"]
 [[assign]]
 targets = ["trackpoint:*"]
 fixes = ["thinkpad"]
+
+# X11 keyboard fixes (x11-ctrl-caps, x11-key-repeat) for this account.
+[[assign]]
+targets = ["account:*"]
+fixes = ["keyboard"]
 
 # Default search engine (the "search-default" fixes are alternatives; give
 # each target at most one).  "exclude" removes targets matched by "targets".

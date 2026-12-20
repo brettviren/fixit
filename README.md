@@ -22,6 +22,7 @@ fixit apply firefox              # all fixes tagged "firefox", all targets
 fixit fix waterfox:bv ff-urlbar-click
 fixit fix waterfox:fb ff-search-ddg ff-search-remove   # with the browser closed
 fixit apply trackpoint-sensitivity value=200   # asks for sudo once
+fixit apply keyboard             # X11: Caps Lock as Ctrl, faster key repeat
 fixit status
 fixit unfix waterfox:bv          # revert what fixit did there
 ```
