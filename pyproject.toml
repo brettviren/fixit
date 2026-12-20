@@ -1,0 +1,29 @@
+[project]
+name = "fixit"
+version = "0.1.0"
+description = "Apply, check and revert personal fixes to accounts, computers and applications"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Brett Viren", email = "brett.viren@gmail.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "click>=8.1",
+]
+
+[project.urls]
+Repository = "https://github.com/brettviren/fixit"
+
+[project.scripts]
+fixit = "fixit.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"

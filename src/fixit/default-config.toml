@@ -1,0 +1,67 @@
+# fixit configuration.
+#
+# Location: ~/.config/fixit/config.toml (write this default with
+# "fixit config init").  When that file is absent, this built-in default is used.
+
+# Extra Python modules to import.  They register fixes and target kinds.
+plugins = []
+
+# How to gain root when fixit is not already root.  The command is prefixed
+# to the privileged helper's command line.  Examples: ["doas"], ["run0"],
+# ["pkexec"].
+[root]
+command = ["sudo", "--"]
+
+# Tags name a list of fixes and/or other tags.  Fixes also declare their own
+# tags in Python (e.g. all ff-* fixes carry "firefox", the trackpoint fix
+# carries "thinkpad").  Entries here add to those.
+[tags]
+browser = ["firefox"]
+laptop = ["thinkpad"]
+desktop = ["browser"]
+
+# Default parameters for fixes.
+[fixes.ff-addons]
+# add-on ID = addons.mozilla.org slug
+addons = { "uBlock0@raymondhill.net" = "ublock-origin", "ghosttext@bfred.it" = "ghosttext" }
+
+[fixes.trackpoint-sensitivity]
+value = 255
+persist = false
+
+# Add-on configuration through managed storage.  Example for uBlock Origin
+# (see https://github.com/gorhill/uBlock/wiki/Deploying-uBlock-Origin):
+#
+# [fixes.ff-addon-config.managed."uBlock0@raymondhill.net"]
+# userSettings = [["advancedUserEnabled", "true"]]
+# toOverwrite = { filterLists = ["user-filters", "ublock-filters", "easylist"] }
+
+# Assignments: which fixes are wanted for which targets.  "targets" and
+# "hosts" are glob patterns; an empty/missing "hosts" means any host.  The
+# optional params table overrides [fixes.*] for the matched targets.
+
+[[assign]]
+targets = ["waterfox", "waterfox:*", "firefox", "firefox:*"]
+fixes = ["firefox"]
+
+[[assign]]
+targets = ["trackpoint:*"]
+fixes = ["thinkpad"]
+
+# Example: host-specific parameters.
+# [[assign]]
+# hosts = ["hokum"]
+# targets = ["trackpoint:*"]
+# fixes = ["trackpoint-sensitivity"]
+# params.trackpoint-sensitivity = { value = 255, persist = true }
+
+# Targets may also be declared explicitly, for things discovery misses.
+# [targets."trackpoint:hokum"]
+# kind = "trackpoint"
+# hosts = ["hokum"]
+# device = "/sys/devices/pci0000:00/0000:00:1f.4/i2c-0/0-002c/rmi4-00/rmi4-00.fn03/serio2"
+
+# Discovery settings per target kind.  Add or override browsers:
+# [kinds.firefox-browser.browsers.waterfox]
+# profiles = "~/.waterfox"
+# managed_storage = "~/.waterfox/managed-storage"
