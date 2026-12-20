@@ -147,3 +147,90 @@ def test_helper_protocol(tmp_path):
         capture_output=True, text=True, check=True)
     lines = [json.loads(x) for x in proc.stdout.splitlines()]
     assert lines[0]["ready"] and lines[1]["ok"] and lines[2]["data"] == "hi"
+
+
+def _search_world(world):
+    from fixit import mozlz4
+    data = {"version": 14, "metaData": {"defaultEngineId": "google",
+                                        "defaultEngineIdHash": "x"},
+            "engines": [{"id": i, "_name": n, "_isConfigEngine": True, "_metaData": {}}
+                        for i, n in [("google", "Google"), ("ddg", "DuckDuckGo"),
+                                     ("bing", "Bing"), ("qwant", "Qwant")]]}
+    path = world["profile"] / "search.json.mozlz4"
+    mozlz4.write_json(path, data)
+    return path
+
+
+def test_mozlz4_roundtrip(tmp_path):
+    from fixit import mozlz4
+    for n in (0, 5, 15, 300, 70000):
+        data = bytes(i % 251 for i in range(n))
+        mozlz4.write(tmp_path / "f", data)
+        assert mozlz4.read(tmp_path / "f") == data
+    # a block with a back-reference match: "abcabcabc..."
+    block = bytes([0x35]) + b"abc" + bytes([3, 0])  # 3 literals, offset 3, match 5+4
+    assert mozlz4.lz4_block_decompress(block + bytes([0x00]), 12) == b"abcabcabcabc"
+
+
+def test_search_fixes_roundtrip(world):
+    from fixit import mozlz4
+    path = _search_world(world)
+    orig = mozlz4.read_json(path)
+    eng = world["engine"]
+    rows = eng.apply(eng.pairs(["ff-search-remove", "ff-search-add"], ["testfox:default"],
+                               {"ff-search-remove.engines": ["Bing", "Qwant", "Nope"]}))
+    assert [r.status for r in rows] == ["applied", "applied"]
+    data = mozlz4.read_json(path)
+    names = {e["_name"]: e for e in data["engines"]}
+    assert names["Bing"]["_metaData"]["hidden"] is True
+    assert names["Kagi"]["_loadPath"] == "[user]"
+    # switch default ddg, then google replaces it, then revert all
+    eng.apply(eng.pairs(["ff-search-ddg"], ["testfox:default"]))
+    assert mozlz4.read_json(path)["metaData"]["defaultEngineId"] == "ddg"
+    eng.apply(eng.pairs(["ff-search-google"], ["testfox:default"]), force=True)
+    assert set(world["state"].applied("testfox:default")) == {
+        "ff-search-remove", "ff-search-add", "ff-search-google"}
+    eng.remove(eng.pairs(["all"], ["testfox:default"], removing=True))
+    assert mozlz4.read_json(path) == orig
+    assert (path.parent / "search.json.mozlz4.fixit-orig").exists()
+
+
+def test_search_groups_and_exclude(world):
+    _search_world(world)
+    eng = world["engine"]
+    with pytest.raises(FixError, match="choose one"):
+        eng.pairs(["search-default"], ["testfox:default"])
+    cfg = world["ctx"].config
+    cfg.assignments.append(type(cfg.assignments[0])(
+        targets=["testfox:*"], fixes=["ff-search-ddg"], exclude=["testfox:default"]))
+    assert "ff-search-ddg" not in eng.assigned(eng.targets()["testfox:default"])
+    cfg.assignments[-1].exclude = []
+    pairs = eng.pairs(["search-default"], ["testfox:default"])
+    assert [p.fix.name for p in pairs] == ["ff-search-ddg"]
+
+
+def test_addons_pending_detection(world):
+    import time
+    eng, prof = world["engine"], world["profile"]
+    (prof / "extensions").mkdir()
+    xpi = prof / "extensions" / "a@b.xpi"
+    xpi.write_bytes(b"x")
+    cache = prof / "addonStartup.json.lz4"
+    cache.write_bytes(b"c")
+    t = time.time()
+    os.utime(xpi, (t - 100, t - 100))
+    params = {"addons": {"a@b": "ab"}}
+    pairs = eng.pairs(["ff-addons"], ["testfox:default"], params)
+    chk = eng.do_check(pairs[0])
+    assert chk.needed and "pending" in chk.detail
+    assert eng.apply(pairs)[0].status == "applied"
+    assert not cache.exists()
+    block = mozilla.get_block(prof / "user.js", "ff-addons")
+    assert 'user_pref("extensions.startupScanScopes", 1);' in block
+    # Now prefs are set and the browser has not started since: just pending.
+    chk = eng.do_check(eng.pairs(["ff-addons"], ["testfox:default"], params)[0])
+    assert chk.needed is False and "restart" in chk.detail
+    # Registered by the browser.
+    (prof / "extensions.json").write_text(json.dumps({"addons": [{"id": "a@b"}]}))
+    chk = eng.do_check(eng.pairs(["ff-addons"], ["testfox:default"], params)[0])
+    assert chk.needed is False and "installed" in chk.detail

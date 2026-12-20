@@ -77,6 +77,12 @@ The contract:
   ones used at apply time.
 - Raise `fixit.FixError` for an expected failure.  It is reported, and the
   other fixes still run.
+- If `apply` runs again on a target where the fix is already applied (after
+  drift, or with new parameters), `merge_undo(old, new)` combines the undo
+  data.  By default `old` values win, new keys are added and lists are
+  united.  Override it if that is wrong for your fix.
+- Set `group = "<name>"` on fixes that are alternatives to each other; a
+  target gets at most one fix from a group.
 - Use `ctx.echo()` for notes and `ctx.log(msg)` for verbose output.
   `ctx.config` gives access to the configuration.
 
@@ -118,6 +124,23 @@ class NoPocket(PrefsFix):
 It inherits the `firefox` tag, the user.js block handling and the `prefs.js`
 restore on removal.  For one-off prefs, the `ff-prefs` fix with a `prefs`
 table in the config needs no code at all.
+
+## Default search engine fixes
+
+Making another built-in engine the default takes three lines:
+
+```python
+from fixit import register_fix
+from fixit.fixes.search import SearchDefault
+
+@register_fix
+class SearchStartpage(SearchDefault):
+    name = "ff-search-startpage"
+    help = "Make Startpage the default search engine"
+    engine = "Startpage"          # the engine's display name
+```
+
+It joins the `search-default` group and tag automatically.
 
 ## Testing
 

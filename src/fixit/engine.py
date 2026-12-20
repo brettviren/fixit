@@ -209,6 +209,8 @@ class Engine:
                     self.ctx.log(f"skip {t.name} {name}: excluded by root policy")
                     continue
                 out.append(Pair(t, fix))
+        if not removing:
+            out = self._resolve_groups(out)
         self._check_cli_params(out, cli)
         for pr in out:
             if removing:
@@ -216,6 +218,30 @@ class Engine:
                 pr.params = dict(rec.get("params", {}))
             else:
                 pr.params = self.params(pr.fix, pr.target, cli)
+        return out
+
+    def _resolve_groups(self, pairs: list[Pair]) -> list[Pair]:
+        """At most one fix per ``group`` per target.
+
+        When several fixes of one group are selected for a target, keep the
+        one(s) the config assigns to it; more than one left is an error.
+        """
+        out: list[Pair] = []
+        by_group: dict[tuple[str, str], list[Pair]] = {}
+        for pr in pairs:
+            if pr.fix.group:
+                by_group.setdefault((pr.target.name, pr.fix.group), []).append(pr)
+        drop: set[int] = set()
+        for (tname, group), prs in by_group.items():
+            if len(prs) < 2:
+                continue
+            assigned = set(self.assigned(prs[0].target))
+            keep = [p for p in prs if p.fix.name in assigned]
+            if len(keep) != 1:
+                names = ", ".join(p.fix.name for p in (keep or prs))
+                raise FixError(f"{tname}: choose one of the {group!r} fixes: {names}")
+            drop.update(id(p) for p in prs if p is not keep[0])
+        out = [p for p in pairs if id(p) not in drop]
         return out
 
     # Actions
@@ -277,6 +303,23 @@ class Engine:
             rows.append(row)
         return rows
 
+    def _remove_alternatives(self, pr: Pair) -> None:
+        """Before applying a grouped fix, revert other applied fixes of its group.
+
+        So that the new fix's undo data describes the original state.
+        """
+        if not pr.fix.group:
+            return
+        t = pr.target
+        for name, rec in self.state.applied(t.name).items():
+            other = FIXES.get(name)
+            if other is None or other is pr.fix or other.group != pr.fix.group:
+                continue
+            other.remove(t, rec.get("params", {}), rec.get("undo", {}), self.ctx)
+            self.state.forget(t.name, name)
+            self.report(Row(t.name, name, "removed", f"replaced by {pr.fix.name}",
+                            other.needs_root))
+
     def _apply_one(self, pr: Pair) -> Row:
         t, f = pr.target, pr.fix
         if self.ctx.dry_run:
@@ -285,6 +328,7 @@ class Engine:
             self.report(row)
             return row
         try:
+            self._remove_alternatives(pr)
             undo = f.apply(t, pr.params, self.ctx)
         except (FixError, OSError) as err:
             row = Row(t.name, f.name, "failed", str(err), f.needs_root)
@@ -293,7 +337,7 @@ class Engine:
             if prev is not None:
                 # Keep the undo data describing the state before fixit first
                 # touched this target, not the drifted state seen now.
-                undo = prev.get("undo", undo)
+                undo = f.merge_undo(prev.get("undo") or {}, undo or {})
             self.state.record(t.name, f.name, pr.params, undo or {},
                               {"kind": t.kind, "attrs": t.attrs})
             row = Row(t.name, f.name, "applied", "", f.needs_root)

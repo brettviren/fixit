@@ -112,6 +112,9 @@ class Fix:
     kinds: ClassVar[tuple[str, ...]] = ()
     tags: ClassVar[tuple[str, ...]] = ()
     params: ClassVar[dict[str, Param]] = {}
+    # Fixes sharing a non-empty group are alternatives (e.g. which search
+    # engine is the default): at most one is applied to a target.
+    group: ClassVar[str] = ""
 
     # Root handling.  A fix needing root declares which path prefixes and
     # which commands (by basename) it may touch via ctx.root.  The privileged
@@ -129,6 +132,15 @@ class Fix:
     def remove(self, target: Target, p: dict[str, Any], undo: dict[str, Any],
                ctx: Context) -> None:
         raise NotImplementedError
+
+    def merge_undo(self, old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+        """Combine undo data when re-applying an already applied fix.
+
+        The default keeps every value from ``old`` (the state before fixit
+        first touched the target) and adds only what ``new`` covers beyond
+        it.  Lists are united.
+        """
+        return merge_old_wins(old, new)
 
     def defaults(self) -> dict[str, Any]:
         return {k: v.default for k, v in self.params.items()}
@@ -148,6 +160,17 @@ class Context:
     def log(self, msg: str, level: int = 1) -> None:
         if self.verbose >= level:
             self.echo(msg)
+
+
+def merge_old_wins(old: Any, new: Any) -> Any:
+    if isinstance(old, dict) and isinstance(new, dict):
+        out = dict(new)
+        for k, v in old.items():
+            out[k] = merge_old_wins(v, new[k]) if k in new else v
+        return out
+    if isinstance(old, list) and isinstance(new, list):
+        return old + [x for x in new if x not in old]
+    return old
 
 
 FIXES: dict[str, Fix] = {}

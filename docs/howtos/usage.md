@@ -68,5 +68,17 @@ when the browser next starts.  Removing them also restores `prefs.js`, so
 quit the browser first; fixit refuses to remove them while the profile is in
 use.
 
-Add-ons are downloaded into `<profile>/extensions/`, and sideloading is
-enabled for the profile scope.  Restart the browser to activate them.
+Add-ons are downloaded into `<profile>/extensions/`.  The fix also sets
+`extensions.startupScanScopes` (so the browser looks there at startup) and
+`extensions.autoDisableScopes` (so new add-ons there start enabled).  If the
+browser is closed, it also deletes `addonStartup.json.lz4`, a cache the
+browser rebuilds, to force a rescan.  Restart the browser to install them.
+`status` shows add-ons as `pending` until the browser has registered them.
+
+Search engine fixes (`ff-search-add`, `ff-search-remove`, `ff-search-google`
+and `ff-search-ddg`) edit `<profile>/search.json.mozlz4`, so the browser must
+be closed and must have run at least once with that profile.  Removed
+engines are hidden, just as the browser's own "Remove" button does.  Added
+engines are ordinary user engines.  The default can only be a built-in
+engine, such as Google or DuckDuckGo.  The first change saves a copy of the
+original as `search.json.mozlz4.fixit-orig`.

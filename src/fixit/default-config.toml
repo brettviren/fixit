@@ -18,6 +18,8 @@ command = ["sudo", "--"]
 [tags]
 browser = ["firefox"]
 laptop = ["thinkpad"]
+# "search" (ff-search-add, ff-search-remove) is part of "firefox";
+# "search-default" holds ff-search-google and ff-search-ddg.
 desktop = ["browser"]
 
 # Default parameters for fixes.
@@ -28,6 +30,18 @@ addons = { "uBlock0@raymondhill.net" = "ublock-origin", "ghosttext@bfred.it" = "
 [fixes.trackpoint-sensitivity]
 value = 255
 persist = false
+
+# Search engines to remove (hide) and to add.
+[fixes.ff-search-remove]
+engines = ["Qwant", "Bing", "Ecosia", "Mojeek"]
+
+# [[fixes.ff-search-add.engines]] tables replace the built-in list
+# (Marginalia, Kagi, Wikipedia), e.g.:
+# [[fixes.ff-search-add.engines]]
+# name = "Kagi"
+# url = "https://kagi.com/search?q={searchTerms}"
+# suggest_url = "https://kagi.com/api/autosuggest?q={searchTerms}"
+# alias = "@kagi"
 
 # Add-on configuration through managed storage.  Example for uBlock Origin
 # (see https://github.com/gorhill/uBlock/wiki/Deploying-uBlock-Origin):
@@ -47,6 +61,17 @@ fixes = ["firefox"]
 [[assign]]
 targets = ["trackpoint:*"]
 fixes = ["thinkpad"]
+
+# Default search engine (the "search-default" fixes are alternatives; give
+# each target at most one).  "exclude" removes targets matched by "targets".
+# [[assign]]
+# targets = ["waterfox:*", "firefox:*"]
+# exclude = ["waterfox:fb", "firefox:fb"]
+# fixes = ["ff-search-google"]
+#
+# [[assign]]
+# targets = ["waterfox:fb", "firefox:fb"]
+# fixes = ["ff-search-ddg"]
 
 # Example: host-specific parameters.
 # [[assign]]

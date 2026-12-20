@@ -34,9 +34,12 @@ class Assign:
     fixes: list[str]
     hosts: list[str] = field(default_factory=list)
     params: dict[str, dict[str, Any]] = field(default_factory=dict)
+    exclude: list[str] = field(default_factory=list)
 
     def matches(self, target: str, host: str) -> bool:
         if self.hosts and not any(fnmatch.fnmatchcase(host, h) for h in self.hosts):
+            return False
+        if any(fnmatch.fnmatchcase(target, x) for x in self.exclude):
             return False
         return any(fnmatch.fnmatchcase(target, t) for t in self.targets)
 
@@ -57,6 +60,7 @@ class Config:
             Assign(targets=_strlist(a.get("targets", []), "assign.targets"),
                    fixes=_strlist(a.get("fixes", []), "assign.fixes"),
                    hosts=_strlist(a.get("hosts", []), "assign.hosts"),
+                   exclude=_strlist(a.get("exclude", []), "assign.exclude"),
                    params=dict(a.get("params", {})))
             for a in data.get("assign", [])
         ]

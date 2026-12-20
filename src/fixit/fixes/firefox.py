@@ -151,50 +151,72 @@ class Addons(Fix):
         "auto_enable": Param(True, "enable sideloaded add-ons without asking", bool),
     }
     PREF_TAG = "ff-addons"
+    STARTUP_CACHE = "addonStartup.json.lz4"
 
-    def _installed(self, prof: Path) -> set[str]:
-        ids = set()
+    def _registered(self, prof: Path) -> dict[str, dict[str, Any]]:
+        """Add-ons the browser knows about, from extensions.json."""
         ext = prof / "extensions.json"
-        if ext.exists():
-            try:
-                for a in json.loads(ext.read_text()).get("addons", []):
-                    ids.add(a.get("id"))
-            except ValueError:
-                pass
-        ids.update(x.stem for x in (prof / "extensions").glob("*.xpi"))
-        return ids
+        try:
+            return {a.get("id"): a for a in json.loads(ext.read_text()).get("addons", [])}
+        except (OSError, ValueError):
+            return {}
+
+    def _states(self, prof: Path, ids) -> dict[str, str]:
+        """Map add-on ID to "registered", "disabled", "pending" or "missing"."""
+        reg = self._registered(prof)
+        out = {}
+        for aid in ids:
+            if aid in reg:
+                out[aid] = "disabled" if reg[aid].get("userDisabled") else "registered"
+            elif (prof / "extensions" / f"{aid}.xpi").exists():
+                out[aid] = "pending"
+            else:
+                out[aid] = "missing"
+        return out
+
+    def _missed(self, prof: Path, aid: str) -> bool:
+        """True if the browser started after the xpi was placed but ignored it."""
+        cache = prof / self.STARTUP_CACHE
+        xpi = prof / "extensions" / f"{aid}.xpi"
+        return cache.exists() and cache.stat().st_mtime > xpi.stat().st_mtime
 
     def _prefs(self, p) -> dict[str, Any]:
-        # Scope bit 1 is the profile scope; clearing it auto-enables add-ons
-        # dropped in <profile>/extensions.
-        return {"extensions.autoDisableScopes": 14} if p.get("auto_enable") else {}
+        # Bit 1 is the profile scope.  The browser only scans
+        # <profile>/extensions at startup for scopes in startupScanScopes
+        # (default 0: only after an application update), and auto-disables
+        # new add-ons found in autoDisableScopes (default 15).
+        prefs: dict[str, Any] = {"extensions.startupScanScopes": 1}
+        if p.get("auto_enable"):
+            prefs["extensions.autoDisableScopes"] = 14
+        return prefs
 
     def check(self, target, p, ctx) -> Check:
         prof = Path(target["profile"])
-        missing = [a for a in p["addons"] if a not in self._installed(prof)]
-        details = []
-        if missing:
-            details.append("missing: " + ", ".join(missing))
-        prefs = self._prefs(p)
-        if prefs:
-            needed, d = mozilla.prefs_status(prof, self.PREF_TAG, prefs)
-            if needed and missing:
-                details.append(d)
-        if details:
-            return Check.need("; ".join(details))
-        return Check.ok(f"{len(p['addons'])} add-ons present")
+        states = self._states(prof, p["addons"])
+        by: dict[str, list[str]] = {}
+        for aid, st in states.items():
+            by.setdefault(st, []).append(aid)
+        prefs_needed, _ = mozilla.prefs_status(prof, self.PREF_TAG, self._prefs(p))
+        needed = bool(by.get("missing"))
+        pending = by.get("pending", [])
+        if pending and (prefs_needed or any(self._missed(prof, a) for a in pending)):
+            needed = True
+        details = [f"{st}: {', '.join(ids)}" for st, ids in by.items() if st != "registered"]
+        if pending and not needed:
+            details.append(f"restart {target['browser']} to install")
+        if not details:
+            details.append(f"{len(states)} add-ons installed")
+        return Check(needed, "; ".join(details))
 
     def apply(self, target, p, ctx) -> dict[str, Any]:
         prof = Path(target["profile"])
-        have = self._installed(prof)
+        states = self._states(prof, p["addons"])
         undo: dict[str, Any] = {"installed": []}
-        prefs = self._prefs(p)
-        if prefs:
-            undo["prefs"] = mozilla.prefs_apply(prof, self.PREF_TAG, prefs)
+        undo["prefs"] = mozilla.prefs_apply(prof, self.PREF_TAG, self._prefs(p))
         extdir = prof / "extensions"
         extdir.mkdir(exist_ok=True)
         for aid, slug in p["addons"].items():
-            if aid in have:
+            if states[aid] != "missing":
                 continue
             url = p["url"].format(slug=slug, id=aid)
             ctx.log(f"downloading {url}")
@@ -205,17 +227,23 @@ class Addons(Fix):
             Path(tmp.name).replace(extdir / f"{aid}.xpi")
             undo["installed"].append(aid)
         if mozilla.is_running(prof):
-            ctx.echo(f"note: restart {target['browser']} to activate new add-ons")
+            ctx.echo(f"note: restart {target['browser']} ({target.name}) to install add-ons")
+        else:
+            # A missing startup cache makes the browser rescan all add-on
+            # locations on its next start.  It is rebuilt automatically.
+            (prof / self.STARTUP_CACHE).unlink(missing_ok=True)
         return undo
 
     def remove(self, target, p, undo, ctx) -> None:
         prof = Path(target["profile"])
-        if undo.get("installed") and mozilla.is_running(prof):
+        if mozilla.is_running(prof):
             raise FixError(f"{target['browser']} is running with {prof}; quit it first")
         for aid in undo.get("installed", []):
             (prof / "extensions" / f"{aid}.xpi").unlink(missing_ok=True)
         if "prefs" in undo:
             mozilla.prefs_remove(prof, self.PREF_TAG, undo["prefs"], target["browser"])
+        if undo.get("installed"):
+            (prof / self.STARTUP_CACHE).unlink(missing_ok=True)
 
 
 @register_fix

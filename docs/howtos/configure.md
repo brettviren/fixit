@@ -57,6 +57,26 @@ fixes   = ["thinkpad"]
 params.trackpoint-sensitivity = { value = 255, persist = true }
 ```
 
+`exclude` removes targets that `targets` matched:
+
+```toml
+[[assign]]
+targets = ["waterfox:*", "firefox:*"]
+exclude = ["waterfox:fb", "firefox:fb"]
+fixes   = ["ff-search-google"]
+
+[[assign]]
+targets = ["waterfox:fb", "firefox:fb"]
+fixes   = ["ff-search-ddg"]
+```
+
+Some fixes are alternatives that share a *group*.  For example,
+`ff-search-google` and `ff-search-ddg` are both in `search-default`, and a
+target gets at most one fix from a group.  If a selection (such as `all` on a
+named target) contains several, the one assigned to the target wins; if none
+or several are assigned, fixit reports an error.  Applying a fix from a group
+first reverts any other applied fix from that group.
+
 ## Declaring targets
 
 Use this when discovery misses something:
