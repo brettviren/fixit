@@ -13,7 +13,7 @@ plugins = []
 command = ["sudo", "--"]
 
 # Tags name a list of fixes and/or other tags.  Fixes also declare their own
-# tags in Python (e.g. all ff-* fixes carry "firefox", the trackpoint fix
+# tags in Python (e.g. all ff-* fixes carry "firefox", trackpoint-drift
 # carries "thinkpad").  Entries here add to those.
 [tags]
 browser = ["firefox"]
@@ -51,9 +51,10 @@ rate = 30
 [fixes.ff-pdf-external]
 app = "xdg-open"
 
-[fixes.trackpoint-sensitivity]
-value = 255
-persist = false
+[fixes.trackpoint-drift]
+drift_time = 1          # x 107 ms hands-off before re-zeroing (firmware: 5)
+sensitivity = 128       # firmware default; higher magnifies drift
+persist = true          # udev rule, so it holds after a reboot
 
 # Search engines to remove (hide) and to add.
 [fixes.ff-search-remove]
@@ -106,8 +107,8 @@ fixes = ["keyboard"]
 # [[assign]]
 # hosts = ["hokum"]
 # targets = ["trackpoint:*"]
-# fixes = ["trackpoint-sensitivity"]
-# params.trackpoint-sensitivity = { value = 255, persist = true }
+# fixes = ["trackpoint-drift"]
+# params.trackpoint-drift = { drift_time = 2, sensitivity = 160 }
 
 # Targets may also be declared explicitly, for things discovery misses.
 # [targets."trackpoint:hokum"]

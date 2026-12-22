@@ -41,7 +41,7 @@ def test_discovery_and_assignment(world):
     assert {p.target.name for p in pairs} == {"testfox", "testfox:default"}
     # explicit target => compatible fixes
     pairs = eng.pairs(["thinkpad"], ["trackpoint:*"])
-    assert [p.fix.name for p in pairs] == ["trackpoint-sensitivity"]
+    assert [p.fix.name for p in pairs] == ["trackpoint-drift"]
 
 
 def test_prefs_apply_status_remove(world):
@@ -92,7 +92,8 @@ def test_root_policy_and_failed_elevation(world):
     none = Engine(ctx, state, "none")
     assert none.pairs(["all"], ["trackpoint:serio2"]) == []
     only = Engine(ctx, state, "only")
-    assert [p.fix.name for p in only.pairs(["all"], ["*"])] == ["trackpoint-sensitivity"]
+    assert sorted(p.fix.name for p in only.pairs(["all"], ["*"])) \
+        == ["trackpoint-drift", "trackpoint-sensitivity"]
     # The root command "false" can not elevate: the root fix fails cleanly,
     # non-root fixes still run.
     eng = world["engine"]
@@ -349,3 +350,70 @@ def test_bookmarks_roundtrip(world):
     db = sqlite3.connect(prof / "places.sqlite")
     assert db.execute("SELECT count(*) FROM moz_places").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM moz_bookmarks").fetchone() == (2,)
+
+
+def test_completions_command(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from fixit.cli import cli
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "conf"))
+    # A broken config must not stop completions from being generated.
+    bad = tmp_path / "bad.toml"
+    bad.write_text("not [valid toml")
+    run = CliRunner().invoke
+
+    res = run(cli, ["-c", str(bad), "completions", "-s", "bash"])
+    assert res.exit_code == 0, res.output
+    assert "_FIXIT_COMPLETE=bash_complete" in res.output
+
+    out = tmp_path / "x" / "_fixit"
+    assert run(cli, ["completions", "-s", "zsh", "-o", str(out)]).exit_code == 0
+    assert out.read_text().startswith("#compdef fixit")
+    res = run(cli, ["completions", "-s", "zsh", "-o", str(out)])
+    assert res.exit_code != 0 and "--force" in res.output
+    assert run(cli, ["completions", "-s", "zsh", "-o", str(out), "-f"]).exit_code == 0
+
+    res = run(cli, ["completions", "-s", "fish", "-i"])
+    path = tmp_path / "conf" / "fish" / "completions" / "fixit.fish"
+    assert res.exit_code == 0 and res.output.strip() == str(path)
+    assert "fish_complete" in path.read_text()
+    assert run(cli, ["completions", "-s", "fish", "-i"]).exit_code != 0
+
+    res = run(cli, ["completions", "-s", "bash", "-i"])
+    assert res.output.strip() == str(tmp_path / "data" / "bash-completion" / "completions" / "fixit")
+    assert run(cli, ["completions", "-s", "zsh", "-i"]).exit_code != 0
+    assert run(cli, ["completions", "-s", "bash", "-i", "-o", str(out)]).exit_code != 0
+
+
+def test_trackpoint_drift(world, monkeypatch):
+    eng, dev = world["engine"], world["device"]
+    root = world["ctx"].root
+    monkeypatch.setattr(type(root), "is_root", property(lambda self: True))
+    root.allow([str(dev)])
+    (dev / "sensitivity").write_text("255\n")
+    pairs = eng.pairs(["trackpoint-drift"], ["trackpoint:serio2"], {"persist": False})
+    # An Elan-like TrackPoint without drift_time: only sensitivity is set.
+    row = eng.status(pairs)[0]
+    assert row.status == "needed" and "drift_time not supported" in row.detail
+    assert eng.apply(pairs)[0].status == "applied"
+    assert (dev / "sensitivity").read_text() == "128"
+    assert not (dev / "drift_time").exists()
+    eng.remove(eng.pairs(["all"], ["trackpoint:serio2"], removing=True))
+    assert (dev / "sensitivity").read_text() == "255"
+    # An IBM-variant TrackPoint has drift_time.
+    (dev / "drift_time").write_text("5\n")
+    assert eng.apply(pairs)[0].status == "applied"
+    assert (dev / "drift_time").read_text() == "1"
+    eng.remove(eng.pairs(["all"], ["trackpoint:serio2"], removing=True))
+    assert (dev / "drift_time").read_text() == "5"
+
+
+def test_trackpoint_udev_rule():
+    from fixit.fixes.thinkpad import _udev_rule
+
+    rule = _udev_rule("trackpoint-drift", {"drift_time": 1, "sensitivity": 128})
+    assert ('ACTION=="add", SUBSYSTEM=="input", ATTR{device/drift_time}=="?*", '
+            'ATTR{device/drift_time}="1"') in rule
+    assert rule.count("ACTION==") == 2

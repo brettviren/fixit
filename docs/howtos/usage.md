@@ -62,6 +62,23 @@ fixit unfix  <target> [fix...]
 Only fixes that fixit recorded as applied are removed.  fixit saves what each
 fix replaced in `~/.local/state/fixit/state.json` and restores it.
 
+## Shell completion
+
+```sh
+fixit completions                  # print code for the current shell
+fixit completions -s fish          # ... for a given shell (bash, zsh, fish, powershell)
+fixit completions -i               # install it where the shell finds it
+fixit completions -s zsh -o ~/.zfunc/_fixit
+```
+
+`-i/--install` writes `~/.local/share/bash-completion/completions/fixit`
+(bash, needs the bash-completion package) or
+`~/.config/fish/completions/fixit.fish` (fish) and prints the path.  zsh and
+PowerShell have no single per-user location, so use `-o/--output`; for zsh,
+put `fpath+=~/.zfunc` before `compinit` in `~/.zshrc`.  An existing file is
+only overwritten with `-f/--force`.  The current shell is the parent process
+if it is a known shell, otherwise `$SHELL`.
+
 ## Browser notes
 
 Pref fixes write marked blocks to the profile's `user.js`, which take effect
@@ -97,6 +114,31 @@ Other browser fixes:
 - Some add-ons need a program installed too: browserpass needs
   `browserpass-native`, and recoll-we needs recoll set up to index what it
   saves (see recoll's web history documentation).
+
+## TrackPoint notes
+
+`trackpoint-drift` (tag `thinkpad`) is for a cursor that keeps creeping after
+you let go of the stick.  The TrackPoint firmware corrects drift itself: once
+the stick has been hands-off for `drift_time` x 107 ms (firmware default 5,
+about half a second) it takes the current reading as the new zero.  The fix
+sets `drift_time = 1` so this happens sooner, and `sensitivity = 128` (the
+firmware default) because a higher sensitivity magnifies any zero offset into
+visible drift.  For a faster pointer, raise the desktop's pointer speed
+instead of `sensitivity`.
+
+Linux offers `drift_time` only for IBM-variant TrackPoints.  Elan, ALPS and
+NXP TrackPoints (common on newer ThinkPads) have just `sensitivity` and
+`press_to_select`, and `status` then reports "drift_time not supported".  To
+see which you have, look at `name` under the device's `input/input*/`, for
+example "TPPS/2 Elan TrackPoint".
+
+The values last until a reboot, and the driver restores them after a
+suspend.  With `persist = true` (the default for this fix) a udev rule in
+`/etc/udev/rules.d/` sets them again at boot.
+
+`trackpoint-sensitivity` sets any one attribute (`attr`, `value`).  It is not
+in the `thinkpad` tag, and it conflicts with `trackpoint-drift` when both set
+`sensitivity`.
 
 ## Keyboard (X11) notes
 

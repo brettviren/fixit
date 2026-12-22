@@ -19,14 +19,14 @@ laptop  = ["thinkpad", "ff-urlbar-click"]
 ```
 
 Fixes also tag themselves in code.  For example, every `ff-*` fix carries
-`firefox`, and `trackpoint-sensitivity` carries `thinkpad`.  Tags may nest
+`firefox`, and `trackpoint-drift` carries `thinkpad`.  Tags may nest
 to any depth; a cycle is an error.
 
 ## Fix parameters
 
 ```toml
-[fixes.trackpoint-sensitivity]
-value = 255
+[fixes.trackpoint-drift]
+drift_time = 2
 persist = true                  # also install a udev rule
 
 [fixes.ff-addons]
@@ -54,7 +54,7 @@ fixes   = ["firefox"]                  # fixes and/or tags
 hosts   = ["hokum"]                    # only on this host (globs)
 targets = ["trackpoint:*"]
 fixes   = ["thinkpad"]
-params.trackpoint-sensitivity = { value = 255, persist = true }
+params.trackpoint-drift = { sensitivity = 160 }
 ```
 
 `exclude` removes targets that `targets` matched:
