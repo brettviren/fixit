@@ -1,0 +1,5 @@
+main.o
+epstps2_updater
+# Lenovo/Elan firmware, not ours to publish
+firmware/
+flash-*.log

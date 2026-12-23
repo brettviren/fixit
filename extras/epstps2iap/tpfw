@@ -1,0 +1,245 @@
+#!/bin/bash
+# tpfw - check or update the TrackPoint firmware from Linux, through the
+# touchpad: i8042 AUX port -> Synaptics touchpad in transparent mode -> stick.
+#
+#   make                     # once, as yourself
+#   sudo ./tpfw              # READ-ONLY check, about 20 s
+#   sudo ./tpfw --flash      # the same check, then write firmware 0x12
+#   sudo ./tpfw --flash-old  # the same check, then go back to firmware 0x11
+#
+# Only for the stick this was made for: Elan module 7, rank B, bootloader 7.
+# If a flash fails, run the same command again: it goes on from the stick's
+# bootloader.
+#
+# The touchpad AND the TrackPoint are dead while this runs, so start it from the
+# keyboard and do not touch either one.  The touchpad is moved from SMBus to PS/2
+# and put back at the end, also after an error or Ctrl-C.  While the firmware is
+# being written, Ctrl-C and closing the terminal are ignored.
+set -euo pipefail
+
+here=$(dirname "$(readlink -f "$0")")
+tool=$here/epstps2_updater
+SERIO=/sys/bus/serio/devices
+PARAM=/sys/module/psmouse/parameters/synaptics_intertouch
+I2C=/sys/bus/i2c/devices
+POWER=/sys/class/power_supply
+
+die() { echo "tpfw: $*" >&2; exit 1; }
+proto() { cat "$pad/protocol" 2>/dev/null || echo none; }
+drvctl() { echo -n "$1" > "$pad/drvctl"; }          # none, rescan, serio_raw
+raw_nodes() { compgen -G '/dev/serio_raw*' || true; }
+
+wait_for() {    # wait_for SECONDS COMMAND...
+    local i n=$(( $1 * 10 )); shift
+    for (( i = 0; i < n; i++ )); do
+        if "$@"; then return 0; fi
+        sleep 0.1
+    done
+    return 1
+}
+is_proto() { [[ $(proto) == "$1" ]]; }
+smbus_gone() { [[ -z $(compgen -G "$I2C/*-002c" || true) ]]; }
+have_raw() { [[ -n $(raw_nodes) ]]; }
+stick_attr() { compgen -G "$SERIO/serio*/sensitivity" | head -1 || true; }
+have_stick() { [[ -n $(stick_attr) ]]; }
+
+# Start psmouse on the touchpad afresh.  Two traps: the "protocol" attribute
+# only exists after "rescan", not after binding "psmouse" by name; and while the
+# old SMBus device is still being removed, psmouse falls back to PS/2.
+reprobe() {
+    drvctl none
+    wait_for 10 smbus_gone || return 1
+    drvctl rescan
+}
+
+restore() {
+    trap - EXIT
+    trap '' INT TERM HUP QUIT TSTP
+    set +e
+    echo "== putting the touchpad back"
+    if have_raw && ! timeout 40 "$tool" -L >/dev/null 2>&1; then
+        echo "the touchpad did not confirm that it left transparent mode"
+    fi
+    echo "$old_param" > "$PARAM"
+    reprobe
+    if ! wait_for 3 is_proto "$want"; then reprobe; fi      # probing also resets it
+    if wait_for 10 is_proto "$want"; then
+        echo "touchpad: $(proto)"
+    else
+        echo "touchpad: $(proto), expected $want.  Reboot to get it back to normal."
+        return
+    fi
+    if wait_for 10 have_stick; then
+        sleep 0.5           # let udev rules go first
+        if [[ -n $old_sens ]]; then echo "$old_sens" > "$(stick_attr)"; fi
+        echo "TrackPoint: back, sensitivity $(<"$(stick_attr)")"
+    else
+        echo "TrackPoint: not back."
+    fi
+}
+
+ask() {         # ask OPTION -> sets $answer to the number the tool prints
+    local out
+    out=$(timeout --foreground 60 "$tool" -p "$1" 2>&1 | tr -d '\0') || true
+    sed '/^$/d; s/^/    /' <<<"$out"
+    # the answer is alone on its line, amid the -p messages
+    answer=$(grep -xE -- '-?[0-9a-f]+' <<<"$out" | tail -n 1) || answer="nothing"
+}
+
+on_ac() { grep -qx 1 "$POWER"/A*/online 2>/dev/null; }
+battery() { cat "$POWER"/BAT*/capacity 2>/dev/null | sort -n | head -1; }
+
+flash() {       # write $image; sets $result to the tool's exit code
+    local pid
+    log=$here/flash-$(date +%Y%m%d-%H%M%S).log
+    # The tool writes to a file, not to the terminal, so that nothing done to
+    # the terminal can stop it half way.
+    trap '' INT TERM HUP QUIT TSTP
+    set +e
+    "$tool" -P -b "$image" -u > "$log" 2>&1 < /dev/null &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        printf '\r    %s\033[K' "$(tail -c 300 "$log" | tr '\r' '\n' | grep . | tail -n 1)"
+        sleep 0.5
+    done
+    wait "$pid"; result=$?
+    echo
+    tr '\r' '\n' < "$log" | grep -v '^Page' | sed '/^$/d; s/^/    /'
+    chown --reference="$here" "$log"
+    set -e
+}
+
+target="" image="" sum=""
+case "$#/${1:-}" in
+    0/) ;;
+    1/--flash)
+        target=12 image=$here/firmware/rankB-0x12.bin
+        sum=a1d59a33ff3048499eb221f0122d478cf9f5fda7393cfd8d840420630573aea9 ;;
+    1/--flash-old)
+        target=11 image=$here/firmware/rankB-0x11.bin
+        sum=b6f7031b09bbbf8576d32b7caf1f88abebca7a09875af746d175aeb35cc34574 ;;
+    *)  sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
+esac
+[[ $EUID -eq 0 ]] || die "needs root"
+if [[ -n $target ]]; then
+    [[ -r $image ]] || die "no image $image"
+    [[ $(sha256sum < "$image") == "$sum  -" ]] || die "$image is damaged (wrong SHA-256)"
+    on_ac || die "plug in the charger first"
+    [[ $(battery) -ge 30 ]] || die "charge the battery to at least 30% first"
+    if [[ -z ${TPFW_INHIBITED:-} ]]; then       # no sleep, also not by the lid
+        lock=(systemd-inhibit --who=tpfw --why="TrackPoint firmware update"
+              --what=sleep:shutdown:idle:handle-lid-switch)
+        "${lock[@]}" true || die "can not keep the laptop from sleeping"
+        trap '' HUP QUIT TSTP       # or these would end the lock
+        exec env TPFW_INHIBITED=1 SYSTEMD_LOG_LEVEL=crit \
+            "${lock[@]}" "$(readlink -f "$0")" "$@"
+    fi
+fi
+[[ -x $tool ]] || die "build the flasher first: make -C $here"
+[[ -w $PARAM ]] || die "$PARAM is not writable"
+if have_raw; then die "$(raw_nodes) already exists; something else uses serio_raw"; fi
+
+pad=""
+for d in "$SERIO"/serio*; do
+    if [[ $(<"$d/description") == "i8042 AUX port" ]]; then pad=$d; fi
+done
+[[ -n $pad ]] || die "no i8042 AUX port"
+old_proto=$(proto)
+# no attribute after a bind by name (tpctl does that); the SMBus device tells
+if [[ $old_proto == none ]] && ! smbus_gone; then old_proto=SynSMBus; fi
+case $old_proto in
+    SynSMBus|SynPS/2) ;;
+    *) die "$pad has protocol '$old_proto', not a Synaptics touchpad" ;;
+esac
+old_param=$(<"$PARAM")
+want=SynSMBus                   # what this touchpad normally runs
+if [[ $old_param == 0 ]]; then want=SynPS/2; fi
+old_sens=""
+if have_stick; then old_sens=$(<"$(stick_attr)"); fi
+modprobe serio_raw || die "can not load serio_raw"
+
+if [[ -n $target ]]; then
+    echo "This writes firmware 0x$target to the TrackPoint.  It takes a minute or two,"
+    echo "more if it has to retry.  Save your work.  Do not power off, close the lid"
+    echo "or touch the pointers until it says it is finished."
+    read -r -p "Type FLASH to go on: " reply || true
+    [[ $reply == FLASH ]] || die "stopped, nothing was sent"
+fi
+
+echo "touchpad: $pad, $old_proto"
+trap restore EXIT
+trap 'exit 130' INT TERM
+
+echo "== moving the touchpad to PS/2"
+echo 0 > "$PARAM"
+reprobe || die "the touchpad's SMBus device did not go away"
+wait_for 10 is_proto SynPS/2 || die "touchpad is '$(proto)', expected SynPS/2"
+wait_for 10 have_stick || echo "the kernel does not find the stick, going on"
+sleep 1                         # let the kernel finish with the stick
+drvctl serio_raw
+wait_for 5 have_raw || die "no /dev/serio_raw node"
+
+echo "== firmware version through the touchpad"
+ask -g; version=$answer
+echo "== module ID through the touchpad"
+ask -m; module=$answer
+echo "== resetting the stick through the touchpad"
+ask -t; reset=$answer
+
+read_ok=""
+case $version/$module/$reset in
+    11/7/11|12/7/12) read_ok=yes ;;
+    -26/-26/-26)     read_ok=bootloader ;;
+esac
+
+result="" log=""
+if [[ -n $target && -n $read_ok && $version != "$target" ]]; then
+    if [[ $read_ok == bootloader ]]; then
+        echo "== the stick is in its bootloader, resuming"
+    fi
+    echo "== writing firmware 0x$target, do not interrupt"
+    flash
+    if [[ $result -eq 0 ]]; then
+        echo "== firmware version through the touchpad"
+        ask -g; version=$answer
+    fi
+fi
+
+restore
+set -e
+echo
+if [[ -n $result ]]; then
+    echo "log: $log"
+    if [[ $result -eq 0 && $version == "$target" ]]; then
+        echo "FINISHED: the TrackPoint now has firmware 0x$target"
+        exit 0
+    elif [[ $result -eq 1 ]]; then
+        echo "NOT FLASHED: nothing was written, the old firmware is still there"
+    else
+        echo "FLASH FAILED, see the messages above.  The stick's bootloader is not"
+        echo "overwritten by this: do not power off, and run the same command again."
+    fi
+    exit 1
+fi
+echo "firmware: $version   module ID: $module   firmware after reset: $reset"
+case $read_ok in
+    yes)
+        if [[ -n $target ]]; then
+            echo "NOTHING TO DO: the stick already has firmware 0x$version"
+        else
+            echo "PASS: the path to the stick works; firmware is 0x$version"
+        fi ;;
+    bootloader)
+        echo "The stick is in its bootloader, without working firmware."
+        echo "Run: sudo $here/tpfw --flash"
+        exit 1 ;;
+    *)
+        if [[ -n $target ]]; then echo "NOT FLASHED: the check failed"; fi
+        echo "FAIL: expected firmware 11 or 12, twice the same, and module ID 7."
+        echo "  -20: the touchpad answered, not the stick (no transparent mode)"
+        echo "  -25: the touchpad rejected the transparent mode command"
+        echo "  -26: the stick is in its bootloader"
+        echo "  -35: the stick did not come back from its reset"
+        echo "  other negative numbers: see main.h"
+        exit 1 ;;
+esac

@@ -1,0 +1,186 @@
+#!/bin/bash
+# tpctl - TrackPoint drift-correction control through the tpcmd module.
+#
+#   sudo ./tpctl status     # show the drift-correction flag (RAM 0x23 bit 0x80)
+#   sudo ./tpctl off        # disable firmware drift correction (auto-recalibration)
+#   sudo ./tpctl on         # re-enable it
+#   sudo ./tpctl recal      # recalibrate now (hands OFF the stick!)
+#   sudo ./tpctl raw e2 80 23 r1    # any command; "rN" = N response bytes
+#   sudo ./tpctl flags      # read flag bytes 0x28 and 0x2c in one go
+#   sudo ./tpctl ident      # read-only: Elan firmware, module ID, rank; compare
+#                           # with what Lenovo's 0x12 firmware image expects
+#   sudo ./tpctl probe      # try a set of read commands, report each result
+#   sudo ./tpctl watch [S] # read-only: print registers 28 2c 30-3b 41 5e for S s (20)
+#   sudo ./tpctl scan       # read-only: list every RAM address (e2 80 LOC) that answers
+#
+# Each run unbinds psmouse from the TrackPoint, binds tpcmd, sends the
+# command(s), and binds psmouse again, so the pointer is gone for about a
+# second.  Set TPCTL_DEV=serioN to pick the device (default: the first serio
+# device with a "sensitivity" attribute).
+set -euo pipefail
+
+here=$(dirname "$(readlink -f "$0")")
+SERIO=/sys/bus/serio/devices
+
+die() { echo "tpctl: $*" >&2; exit 1; }
+
+find_dev() {
+    if [[ -n ${TPCTL_DEV:-} ]]; then echo "$SERIO/$TPCTL_DEV"; return; fi
+    local d
+    for d in "$SERIO"/serio*; do
+        if [[ -e $d/sensitivity || -d $d/tpcmd ]]; then echo "$d"; return; fi
+    done
+    die "no TrackPoint found under $SERIO"
+}
+
+dev=$(find_dev)
+name=$(cat "$dev"/input/input*/name 2>/dev/null || echo '?')
+sens=""
+
+restore() {
+    echo -n psmouse > "$dev/drvctl" || true
+    local i
+    for i in $(seq 50); do
+        [[ -e $dev/sensitivity ]] && break
+        sleep 0.1
+    done
+    if [[ -n $sens && -e $dev/sensitivity ]]; then
+        echo "$sens" > "$dev/sensitivity"
+    fi
+}
+
+attach() {
+    [[ $EUID -eq 0 ]] || die "needs root"
+    # On this port the kernel's touchpad driver assumes psmouse owns the stick.
+    if [[ $(cat "$dev/description") == "Synaptics pass-through" ]]; then
+        die "the touchpad is in PS/2 mode, where tpcmd can not be used.
+  Reboot, or put it back on SMBus:
+    echo -n none | sudo tee /sys/bus/serio/devices/serio1/drvctl
+    sleep 2
+    echo -n rescan | sudo tee /sys/bus/serio/devices/serio1/drvctl"
+    fi
+    if ! grep -q '^tpcmd ' /proc/modules; then
+        [[ -e $here/tpcmd.ko ]] || make -C "$here" >/dev/null
+        insmod "$here/tpcmd.ko"
+    fi
+    [[ -e $dev/sensitivity ]] && sens=$(cat "$dev/sensitivity")
+    trap restore EXIT
+    echo -n tpcmd > "$dev/drvctl"
+    [[ -e $dev/tpcmd/command ]] || die "tpcmd did not bind to $dev"
+}
+
+# cmd BYTES... -> prints response bytes, fails on a device error
+cmd() {
+    echo "$*" > "$dev/tpcmd/command"
+    local out
+    out=$(cat "$dev/tpcmd/command")
+    [[ $out == ok* ]] || { echo "tpctl: '$*': $out" >&2; return 1; }
+    echo "${out#ok}" | sed 's/^ //'
+}
+
+flags() { cmd e2 23 r1; }                    # as the kernel reads toggle bits
+
+show() {
+    local f
+    f=$(flags)
+    if (( 0x$f & 0x80 )); then
+        echo "flags 0x23 = $f: drift correction DISABLED"
+    else
+        echo "flags 0x23 = $f: drift correction enabled"
+    fi
+}
+
+set_off() {   # $1 = 1 to disable drift correction, 0 to enable
+    local f cur
+    f=$(flags)
+    cur=$(( (0x$f & 0x80) ? 1 : 0 ))
+    if (( cur != $1 )); then
+        cmd e2 47 23 80 >/dev/null
+    fi
+}
+
+# Elan vendor query: E6, four "E8 v" pairs, then E9 -> three response bytes.
+# These are the queries Elan's and Lenovo's firmware updaters use.
+query() {
+    local v
+    cmd e6 >/dev/null || return 1
+    for v in "$@"; do cmd e8 "$v" >/dev/null || return 1; done
+    cmd e9 r3
+}
+
+check() {   # check LABEL ACTUAL EXPECTED-REGEX NOTE
+    local verdict=ok
+    [[ $2 =~ ^($3)$ ]] || { verdict="MISMATCH"; ident_ok=0; }
+    printf '%-18s %-10s %-9s %s\n' "$1" "$2" "$verdict" "$4"
+}
+
+ident() {
+    local id e1 fw mod iap a b c
+    ident_ok=1
+    # E6 three times, then E9: the "special ID"
+    id=$(cmd e6 >/dev/null && cmd e6 >/dev/null && query) || return 1
+    e1=$(cmd e1 r2) || return 1
+    fw=$(query 00 00 00 01) || return 1
+    mod=$(query 00 00 00 03) || return 1
+    iap=$(query 00 00 01 02) || return 1
+    echo "device: $dev ($name)"
+    echo "raw: id=[$id] e1=[$e1] fw=[$fw] module=[$mod] iap=[$iap]"
+    check "vendor ID" "$id" "3c 03 0[01]" "expect 3c 03 01 (or 00)"
+    read -r a b c <<<"$fw";  check "firmware" "$c" "11|12" "11 = has the update available, 12 = already updated"
+    check "firmware (E1)" "${e1#* }" "$c" "must agree with the line above"
+    read -r a b c <<<"$mod"; check "module ID" "$b" "07" "expect 07"
+    read -r a b c <<<"$iap"
+    check "rank" "${a:0:1}" "[123]" "1=A 2=B 3=C: which image fits"
+    check "IC body" "${a:1:1}" "2" "expect 2"
+    check "interface" "$b" "01" "expect 01 (PS/2)"
+    check "bootloader (IAP)" "$c" "07" "expect 07"
+    if (( ident_ok )); then
+        echo "PASS: Lenovo's 0x12 image matches this stick"
+    else
+        echo "STOP: do not flash; at least one value does not match"; return 1
+    fi
+}
+
+case ${1:-status} in
+    status) attach; echo "device: $dev ($name)"
+            echo "secondary id: $(cmd e1 r2)"; show ;;
+    off)    attach; set_off 1; show ;;
+    on)     attach; set_off 0; show ;;
+    recal)  attach; cmd e2 51 >/dev/null; echo "recalibrated" ;;
+    raw)    shift; attach; cmd "$@" ;;
+    flags)  attach; echo "28=$(cmd e2 80 28 r1) 2c=$(cmd e2 80 2c r1)" ;;
+    ident)  attach; ident ;;
+    probe)  attach
+            # RAM reads: "e2 80 LOC" (read memory) and "e2 LOC" (as the kernel
+            # reads toggle bytes).  4a=sensitivity 5f=drift_time 23/2c/2d=flags
+            for c in "e1 r2" "e2 80 4a r1" "e2 4a r1" "e2 80 5f r1" "e2 5f r1" \
+                     "e2 80 23 r1" "e2 23 r1" "e2 80 2c r1" "e2 2c r1" \
+                     "e2 80 2d r1" "e2 2d r1" "e2 21 r1" "e2 25 r2" "e2 80 80 r1"; do
+                printf '%-14s ' "$c"; cmd $c 2>&1 || true
+            done ;;
+    watch)  attach
+            locs=(28 2c 30 31 32 33 34 35 36 37 38 39 3a 3b 41 5e)
+            echo "      t  ${locs[*]}"
+            end=$(( SECONDS + ${2:-20} )); t0=$(date +%s.%N); last=""
+            while (( SECONDS < end )); do
+                # Let the stick run (it may not sense while disabled); the
+                # module drops its movement packets.  Disable to read.
+                cmd f4 >/dev/null 2>&1 || true
+                sleep 0.3
+                cmd f5 >/dev/null 2>&1 || true
+                row=""
+                for l in "${locs[@]}"; do row+="$(cmd e2 80 "$l" r1 2>/dev/null || echo '??') "; done
+                if [[ $row != "$last" ]]; then
+                    printf '%7.2f  %s\n' "$(echo "$(date +%s.%N) - $t0" | bc)" "$row"
+                    last=$row
+                fi
+            done
+            cmd f4 >/dev/null 2>&1 || true ;;
+    scan)   attach
+            for i in $(seq 0 255); do
+                loc=$(printf '%02x' "$i")
+                if v=$(cmd e2 80 "$loc" r1 2>/dev/null); then echo "$loc = $v"; fi
+            done
+            printf '%-14s ' "e2 51 (recal)"; cmd e2 51 2>&1 || true ;;
+    *)      sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
+esac
