@@ -10,6 +10,15 @@ from pathlib import Path
 import click
 from click.shell_completion import get_completion_class
 
+from .completers import (
+    complete_applied_fix,
+    complete_applied_target,
+    complete_apply_args,
+    complete_fix,
+    complete_fix_args,
+    complete_target,
+    complete_unfix_args,
+)
 from .config import Config, default_config_path, default_config_text
 from .core import FIXES, KINDS, Context, FixError
 from .engine import EVERYTHING, Engine, Row, split_args
@@ -93,7 +102,7 @@ def _fail_exit(rows: list[Row]) -> None:
 
 
 @cli.command()
-@click.argument("targets", nargs=-1)
+@click.argument("targets", nargs=-1, shell_complete=complete_target)
 @click.pass_obj
 def check(app: App, targets):
     """Report targets that need fixing (exit 1 if any do).
@@ -113,7 +122,7 @@ def check(app: App, targets):
 
 
 @cli.command()
-@click.argument("targets", nargs=-1)
+@click.argument("targets", nargs=-1, shell_complete=complete_target)
 @click.pass_obj
 def status(app: App, targets):
     """Show, per target, which fixes are needed and which are applied.
@@ -156,8 +165,8 @@ def _fix_specs(spec: str) -> list[str]:
 
 @cli.command()
 @click.option("-f", "--force", is_flag=True, help="Apply even if the check says it is not needed.")
-@click.argument("fix")
-@click.argument("args", nargs=-1)
+@click.argument("fix", shell_complete=complete_fix)
+@click.argument("args", nargs=-1, shell_complete=complete_apply_args)
 @click.pass_obj
 def apply(app: App, fix, args, force):
     """Apply FIX (a fix, tag, "all" or a comma list) to targets.
@@ -176,8 +185,8 @@ def apply(app: App, fix, args, force):
 
 @cli.command()
 @click.option("-f", "--force", is_flag=True, help="Apply even if the check says it is not needed.")
-@click.argument("target")
-@click.argument("args", nargs=-1)
+@click.argument("target", shell_complete=complete_target)
+@click.argument("args", nargs=-1, shell_complete=complete_fix_args)
 @click.pass_obj
 def fix(app: App, target, args, force):
     """Apply fixes to TARGET (a name, glob or "everything").
@@ -202,8 +211,8 @@ def fix(app: App, target, args, force):
 
 
 @cli.command()
-@click.argument("fix")
-@click.argument("targets", nargs=-1)
+@click.argument("fix", shell_complete=complete_applied_fix)
+@click.argument("targets", nargs=-1, shell_complete=complete_applied_target)
 @click.pass_obj
 def remove(app: App, fix, targets):
     """Remove (revert) FIX (a fix, tag, "all" or a comma list) from targets.
@@ -214,8 +223,8 @@ def remove(app: App, fix, targets):
 
 
 @cli.command()
-@click.argument("target")
-@click.argument("fixes", nargs=-1)
+@click.argument("target", shell_complete=complete_applied_target)
+@click.argument("fixes", nargs=-1, shell_complete=complete_unfix_args)
 @click.pass_obj
 def unfix(app: App, target, fixes):
     """Remove fixes (default: all applied) from TARGET."""

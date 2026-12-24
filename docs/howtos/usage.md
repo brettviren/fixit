@@ -79,6 +79,11 @@ put `fpath+=~/.zfunc` before `compinit` in `~/.zshrc`.  An existing file is
 only overwritten with `-f/--force`.  The current shell is the parent process
 if it is a known shell, otherwise `$SHELL`.
 
+Besides commands and options, this completes targets, fixes, tags and the names
+of fix parameters (`KEY=`, or `FIX.KEY=` once a dot is typed).  `apply` and `fix`
+offer what suits the fix or target already given, `remove` and `unfix` only what
+was applied.
+
 ## Browser notes
 
 Pref fixes write marked blocks to the profile's `user.js`, which take effect
