@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import os
 import sys
 from importlib.metadata import entry_points
 from pathlib import Path
 
 import click
-from click.shell_completion import get_completion_class
 
 from .completers import (
     complete_applied_fix,
@@ -19,6 +17,7 @@ from .completers import (
     complete_target,
     complete_unfix_args,
 )
+from .completions import add_completions
 from .config import Config, default_config_path, default_config_text
 from .core import FIXES, KINDS, Context, FixError
 from .engine import EVERYTHING, Engine, Row, split_args
@@ -325,85 +324,7 @@ def config_init(path, force):
     click.echo(f"wrote {path}")
 
 
-PROG = "fixit"
-SHELLS = [s for s in ("bash", "zsh", "fish", "powershell") if get_completion_class(s)]
-
-
-def current_shell() -> str | None:
-    """Guess the shell running fixit: the parent process, else $SHELL."""
-    names = []
-    try:
-        names.append(Path(f"/proc/{os.getppid()}/comm").read_text().strip())
-    except OSError:
-        pass
-    names.append(Path(os.environ.get("SHELL", "")).name)
-    for name in names:
-        name = name.lstrip("-")  # login shells show as "-bash"
-        if name in ("pwsh", "powershell"):
-            name = "powershell"
-        if name in SHELLS:
-            return name
-    return None
-
-
-def completion_install_path(shell: str) -> Path | None:
-    """The per-user file a shell loads completions from, if a convention is known."""
-    home = Path.home()
-    data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local" / "share")
-    conf = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
-    if shell == "bash":  # bash-completion >= 2.0 loads these on demand
-        return data / "bash-completion" / "completions" / PROG
-    if shell == "fish":
-        return conf / "fish" / "completions" / f"{PROG}.fish"
-    return None
-
-
-def completion_source(shell: str) -> str:
-    cls = get_completion_class(shell)
-    complete_var = f"_{PROG.upper().replace('-', '_')}_COMPLETE"
-    return cls(cli, {}, PROG, complete_var).source()
-
-
-@cli.command()
-@click.option("-s", "--shell", type=click.Choice(SHELLS),
-              help="Target shell (default: the current shell).")
-@click.option("-o", "--output", type=click.Path(dir_okay=False, path_type=Path),
-              help="Write to this file instead of stdout.")
-@click.option("-i", "--install", is_flag=True,
-              help="Write to the shell's per-user completion directory.")
-@click.option("-f", "--force", is_flag=True, help="Overwrite an existing file.")
-def completions(shell, output, install, force):
-    """Generate shell completion code for fixit.
-
-    \b
-      fixit completions -i              # bash: ~/.local/share/bash-completion/completions/fixit
-                                        # fish: ~/.config/fish/completions/fixit.fish
-      fixit completions -s zsh -o ~/.zfunc/_fixit   # then: fpath+=~/.zfunc in .zshrc
-      eval "$(fixit completions -s bash)"
-    """
-    if output and install:
-        raise click.UsageError("use only one of --output and --install")
-    if not shell:
-        shell = current_shell()
-        if not shell:
-            raise click.UsageError(f"cannot tell the current shell; give --shell ({', '.join(SHELLS)})")
-    if install:
-        output = completion_install_path(shell)
-        if output is None:
-            raise click.ClickException(
-                f"no known default completion location for {shell}; use --output")
-    source = completion_source(shell)
-    if not source.endswith("\n"):
-        source += "\n"
-    if output is None:
-        click.echo(source, nl=False)
-        return
-    if output.exists() and not force:
-        raise click.ClickException(f"{output} exists (use --force to overwrite)")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(source)
-    if install:
-        click.echo(output)
+add_completions(cli, "fixit")
 
 
 def main() -> None:
